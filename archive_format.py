@@ -88,8 +88,10 @@ def compress_file(source, destination, chunk_size, workers):
         f"{chunk_count} chunks using {workers} worker(s)"
     )
 
+def decompress_file(source, destination, workers):
+    if workers < 1:
+        raise ValueError("Workers must be at least 1")
 
-def decompress_file(source, destination):
     with source.open("rb") as input_file:
         header_data = input_file.read(HEADER.size)
         if len(header_data) != HEADER.size:
@@ -107,34 +109,67 @@ def decompress_file(source, destination):
         actual_hash = hashlib.sha256()
         restored_size = 0
 
+        def read_next_chunk(expected_id):
+            record_data = input_file.read(CHUNK_RECORD.size)
+            if len(record_data) != CHUNK_RECORD.size:
+                raise ValueError("Incomplete chunk record")
+
+            chunk_id, original_length, compressed_length = (
+                CHUNK_RECORD.unpack(record_data)
+            )
+            if chunk_id != expected_id:
+                raise ValueError("Chunks are out of order")
+
+            compressed = input_file.read(compressed_length)
+            if len(compressed) != compressed_length:
+                raise ValueError("Incomplete compressed chunk")
+
+            return original_length, compressed
+
+        def save_chunk(expected_length, chunk, output_file):
+            if len(chunk) != expected_length:
+                raise ValueError("Chunk size does not match archive record")
+
+            output_file.write(chunk)
+            actual_hash.update(chunk)
+            return len(chunk)
+
         with destination.open("xb") as output_file:
-            for expected_id in range(chunk_count):
-                record_data = input_file.read(CHUNK_RECORD.size)
-                if len(record_data) != CHUNK_RECORD.size:
-                    raise ValueError("Incomplete chunk record")
+            if workers == 1:
+                for chunk_id in range(chunk_count):
+                    expected_length, compressed = read_next_chunk(chunk_id)
+                    chunk = gzip.decompress(compressed)
+                    restored_size += save_chunk(
+                        expected_length, chunk, output_file
+                    )
+            else:
+                with ProcessPoolExecutor(max_workers=workers) as pool:
+                    pending = deque()
 
-                chunk_id, original_length, compressed_length = (
-                    CHUNK_RECORD.unpack(record_data)
-                )
-                if chunk_id != expected_id:
-                    raise ValueError("Chunks are out of order")
+                    for chunk_id in range(chunk_count):
+                        expected_length, compressed = read_next_chunk(chunk_id)
+                        future = pool.submit(gzip.decompress, compressed)
+                        pending.append((expected_length, future))
 
-                compressed = input_file.read(compressed_length)
-                if len(compressed) != compressed_length:
-                    raise ValueError("Incomplete compressed chunk")
+                        if len(pending) >= workers * 2:
+                            length, ready_future = pending.popleft()
+                            restored_size += save_chunk(
+                                length, ready_future.result(), output_file
+                            )
 
-                chunk = gzip.decompress(compressed)
-                if len(chunk) != original_length:
-                    raise ValueError("Chunk size does not match archive record")
-
-                output_file.write(chunk)
-                actual_hash.update(chunk)
-                restored_size += len(chunk)
+                    while pending:
+                        length, ready_future = pending.popleft()
+                        restored_size += save_chunk(
+                            length, ready_future.result(), output_file
+                        )
 
         if restored_size != original_size or actual_hash.digest() != expected_hash:
             raise ValueError("Restored file failed integrity check")
 
-    print(f"Restored {destination.name}; SHA-256 integrity check passed")
+    print(
+        f"Restored {destination.name} using {workers} worker(s); "
+        "SHA-256 integrity check passed"
+    )
 
 
 def main():
@@ -154,7 +189,7 @@ def main():
     if args.action == "compress":
         compress_file(args.input, args.output, args.chunk_size, args.workers)
     else:
-        decompress_file(args.input, args.output)
+        decompress_file(args.input, args.output, args.workers)
 
 
 if __name__ == "__main__":

@@ -3,4 +3,5 @@ __pycache__/
 *.gz
 *.pfc
 restored_*
-sample.tx
+sample.txt
+large_sample.txt
