@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+*.gz
+*.pfc
+restored_*
+sample.tx
