@@ -87,7 +87,6 @@ def compress_file(source, destination, chunk_size, workers):
         f"Created {destination.name} with "
         f"{chunk_count} chunks using {workers} worker(s)"
     )
-
 def decompress_file(source, destination, workers):
     if workers < 1:
         raise ValueError("Workers must be at least 1")
@@ -134,43 +133,58 @@ def decompress_file(source, destination, workers):
             actual_hash.update(chunk)
             return len(chunk)
 
-        with destination.open("xb") as output_file:
-            if workers == 1:
-                for chunk_id in range(chunk_count):
-                    expected_length, compressed = read_next_chunk(chunk_id)
-                    chunk = gzip.decompress(compressed)
-                    restored_size += save_chunk(
-                        expected_length, chunk, output_file
-                    )
-            else:
-                with ProcessPoolExecutor(max_workers=workers) as pool:
-                    pending = deque()
+        output_created = False
 
+        try:
+            with destination.open("xb") as output_file:
+                output_created = True
+
+                if workers == 1:
                     for chunk_id in range(chunk_count):
                         expected_length, compressed = read_next_chunk(chunk_id)
-                        future = pool.submit(gzip.decompress, compressed)
-                        pending.append((expected_length, future))
+                        chunk = gzip.decompress(compressed)
+                        restored_size += save_chunk(
+                            expected_length, chunk, output_file
+                        )
+                else:
+                    with ProcessPoolExecutor(max_workers=workers) as pool:
+                        pending = deque()
 
-                        if len(pending) >= workers * 2:
+                        for chunk_id in range(chunk_count):
+                            expected_length, compressed = read_next_chunk(chunk_id)
+                            future = pool.submit(gzip.decompress, compressed)
+                            pending.append((expected_length, future))
+
+                            if len(pending) >= workers * 2:
+                                length, ready_future = pending.popleft()
+                                restored_size += save_chunk(
+                                    length, ready_future.result(), output_file
+                                )
+
+                        while pending:
                             length, ready_future = pending.popleft()
                             restored_size += save_chunk(
                                 length, ready_future.result(), output_file
                             )
 
-                    while pending:
-                        length, ready_future = pending.popleft()
-                        restored_size += save_chunk(
-                            length, ready_future.result(), output_file
-                        )
+            if input_file.read(1):
+                raise ValueError("Unexpected data after final chunk")
 
-        if restored_size != original_size or actual_hash.digest() != expected_hash:
-            raise ValueError("Restored file failed integrity check")
+            if (
+                restored_size != original_size
+                or actual_hash.digest() != expected_hash
+            ):
+                raise ValueError("Restored file failed integrity check")
+
+        except BaseException:
+            if output_created:
+                destination.unlink(missing_ok=True)
+            raise
 
     print(
         f"Restored {destination.name} using {workers} worker(s); "
         "SHA-256 integrity check passed"
     )
-
 
 def main():
     parser = argparse.ArgumentParser(description="Parallel PFC archive tool")
