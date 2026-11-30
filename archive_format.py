@@ -2,6 +2,8 @@ import argparse
 import gzip
 import hashlib
 import struct
+from collections import deque
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 
@@ -21,9 +23,25 @@ def file_checksum(path):
     return checksum.digest()
 
 
-def compress_file(source, destination, chunk_size):
+def compress_chunk(chunk_id, chunk):
+    """This function runs in a worker process."""
+    compressed = gzip.compress(chunk)
+    return chunk_id, len(chunk), compressed
+
+
+def write_chunk(output_file, result):
+    chunk_id, original_length, compressed = result
+    output_file.write(
+        CHUNK_RECORD.pack(chunk_id, original_length, len(compressed))
+    )
+    output_file.write(compressed)
+
+
+def compress_file(source, destination, chunk_size, workers):
     if chunk_size < 1:
         raise ValueError("Chunk size must be at least 1 byte")
+    if workers < 1:
+        raise ValueError("Workers must be at least 1")
 
     original_size = source.stat().st_size
     chunk_count = (original_size + chunk_size - 1) // chunk_size
@@ -42,20 +60,33 @@ def compress_file(source, destination, chunk_size):
                 )
             )
 
-            for chunk_id in range(chunk_count):
-                chunk = input_file.read(chunk_size)
-                compressed = gzip.compress(chunk)
-
-                output_file.write(
-                    CHUNK_RECORD.pack(
-                        chunk_id,
-                        len(chunk),
-                        len(compressed),
+            if workers == 1:
+                for chunk_id in range(chunk_count):
+                    chunk = input_file.read(chunk_size)
+                    write_chunk(
+                        output_file,
+                        compress_chunk(chunk_id, chunk),
                     )
-                )
-                output_file.write(compressed)
+            else:
+                with ProcessPoolExecutor(max_workers=workers) as pool:
+                    pending = deque()
 
-    print(f"Created {destination.name} with {chunk_count} chunks")
+                    for chunk_id in range(chunk_count):
+                        chunk = input_file.read(chunk_size)
+                        future = pool.submit(compress_chunk, chunk_id, chunk)
+                        pending.append(future)
+
+                        # Keep memory use bounded for large files.
+                        if len(pending) >= workers * 2:
+                            write_chunk(output_file, pending.popleft().result())
+
+                    while pending:
+                        write_chunk(output_file, pending.popleft().result())
+
+    print(
+        f"Created {destination.name} with "
+        f"{chunk_count} chunks using {workers} worker(s)"
+    )
 
 
 def decompress_file(source, destination):
@@ -70,7 +101,6 @@ def decompress_file(source, destination):
 
         if magic != MAGIC or algorithm != GZIP:
             raise ValueError("This is not a supported .pfc archive")
-
         if chunk_size < 1:
             raise ValueError("Invalid chunk size in archive")
 
@@ -86,7 +116,6 @@ def decompress_file(source, destination):
                 chunk_id, original_length, compressed_length = (
                     CHUNK_RECORD.unpack(record_data)
                 )
-
                 if chunk_id != expected_id:
                     raise ValueError("Chunks are out of order")
 
@@ -109,11 +138,12 @@ def decompress_file(source, destination):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Chunked PFC archive experiment")
+    parser = argparse.ArgumentParser(description="Parallel PFC archive tool")
     parser.add_argument("action", choices=["compress", "decompress"])
     parser.add_argument("input", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--chunk-size", type=int, default=1024 * 1024)
+    parser.add_argument("--workers", type=int, default=1)
     args = parser.parse_args()
 
     if not args.input.is_file():
@@ -122,11 +152,10 @@ def main():
         parser.error(f"Output already exists: {args.output}")
 
     if args.action == "compress":
-        compress_file(args.input, args.output, args.chunk_size)
+        compress_file(args.input, args.output, args.chunk_size, args.workers)
     else:
         decompress_file(args.input, args.output)
 
 
 if __name__ == "__main__":
     main()
-
