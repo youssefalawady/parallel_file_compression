@@ -1,20 +1,43 @@
-import os
-import time
-from concurrent.futures import ProcessPoolExecutor
+import argparse
+import gzip
+import shutil
+from pathlib import Path
 
 
-def do_task(number):
-    time.sleep(1)  # Pretend this is a piece of work
-    return f"Task {number} was done by process {os.getpid()}"
+def compress_file(source: Path, destination: Path):
+    with source.open("rb") as input_file:
+        with gzip.open(destination, "wb") as output_file:
+            shutil.copyfileobj(input_file, output_file)
+
+    print(f"Compressed {source.name} into {destination.name}")
+
+
+def decompress_file(source: Path, destination: Path):
+    with gzip.open(source, "rb") as input_file:
+        with destination.open("wb") as output_file:
+            shutil.copyfileobj(input_file, output_file)
+
+    print(f"Decompressed {source.name} into {destination.name}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="File compression tool")
+    parser.add_argument("action", choices=["compress", "decompress"])
+    parser.add_argument("input", type=Path)
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+
+    if not args.input.is_file():
+        parser.error(f"Input file does not exist: {args.input}")
+
+    if args.output.exists():
+        parser.error(f"Output already exists: {args.output}")
+
+    if args.action == "compress":
+        compress_file(args.input, args.output)
+    else:
+        decompress_file(args.input, args.output)
 
 
 if __name__ == "__main__":
-    start = time.perf_counter()
-
-    with ProcessPoolExecutor(max_workers=4) as workers:
-        results = workers.map(do_task, range(1, 9))
-
-    for result in results:
-        print(result)
-
-    print(f"Total time: {time.perf_counter() - start:.2f} seconds")
+    main()
