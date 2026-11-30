@@ -1,0 +1,5 @@
+workers,compress_median_seconds,decompress_median_seconds,compress_speedup,decompress_speedup
+1,1.603896,0.393595,1.0,1.0
+2,1.159831,0.527978,1.383,0.745
+4,0.8405,0.528458,1.908,0.745
+8,0.804023,0.626086,1.995,0.629
